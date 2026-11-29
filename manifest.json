@@ -1,0 +1,10 @@
+{
+  "id": "org.melox.jellyfin",
+  "name": "Jellyfin",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "entry": "index.js",
+  "capabilities": ["ui", "search", "playback", "albums", "artists", "playlists", "userLibrary", "favorites", "playlistWrite", "playlistCreate", "playlistRename", "playlistRemoveMember"],
+  "lanTokenHeader": "X-Emby-Token",
+  "contributions": [{"id": "connection", "title": "Jellyfin 账号", "slot": "pluginDetails"}]
+}

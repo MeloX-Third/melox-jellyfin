@@ -1,0 +1,187 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+(() => {
+  const authHeader = 'MediaBrowser Client="MeloX", Device="Android", DeviceId="melox-jellyfin-plugin", Version="0.1.0"';
+  const fail = code => { throw { code }; };
+  const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+  function id(value) {
+    if (!validId(value)) fail('INVALID_ARGUMENT');
+    return value;
+  }
+  async function origin(host) {
+    const address = await host.lan?.origin();
+    if (!address) fail('PERMISSION_DENIED');
+    return address.replace(/\/$/, '');
+  }
+  async function session(host) {
+    const root = await origin(host);
+    const stored = await host.storage.get('profile');
+    const profile = stored ? JSON.parse(stored) : null;
+    if (profile?.origin !== root || !validId(profile.userId) || !await host.lan.signedIn()) fail('LOGIN_REQUIRED');
+    return profile;
+  }
+  function url(root, path, query = {}) {
+    const entries = Object.entries(query).filter(([, value]) => value !== undefined);
+    return root + path + (entries.length ? '?' + entries.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&') : '');
+  }
+  async function request(host, root, path, { query, method = 'GET', body, authenticated = true } = {}) {
+    const response = await host.http.request({
+      url: url(root, path, query), method,
+      headers: { Accept: 'application/json', 'X-Emby-Authorization': authHeader },
+      ...(authenticated ? { credential: 'active' } : {}),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (response.status === 401 || response.status === 403) fail(authenticated ? 'AUTH_EXPIRED' : 'LOGIN_REQUIRED');
+    if (response.status === 404) fail('NOT_FOUND');
+    if (response.status === 429) fail('RATE_LIMITED');
+    if (response.status < 200 || response.status >= 300) fail('NETWORK_REQUEST_FAILED');
+    return response.body.trim() ? JSON.parse(response.body) : {};
+  }
+  const name = (value, fallback, limit = 1024) => typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : fallback;
+  const image = (root, itemId) => `${root}/Items/${itemId}/Images/Primary`;
+  function track(root, item) {
+    const itemId = id(item.Id);
+    const artists = Array.isArray(item.ArtistItems) ? item.ArtistItems.filter(artist => artist?.Name?.trim()).slice(0, 32).map(artist => ({
+      name: name(artist.Name, '未知歌手', 512), ...(validId(artist.Id) ? { id: artist.Id } : {}),
+    })) : [];
+    const duration = Math.floor(item.RunTimeTicks / 10000);
+    return {
+      id: itemId, title: name(item.Name, itemId), artworkUrl: image(root, itemId), availability: 'playable',
+      artists: artists.length ? artists : [{ name: name(item.AlbumArtist, '未知歌手', 512) }],
+      ...(item.Album?.trim() ? { album: { name: name(item.Album, itemId) } } : {}),
+      ...(duration >= 0 && duration <= 86400000 ? { durationMs: duration } : {}),
+    };
+  }
+  function summary(root, item, type) {
+    const itemId = id(item.Id);
+    const label = name(item.Name, itemId, type === 'MusicArtist' ? 512 : 1024);
+    const artworkUrl = image(root, itemId);
+    if (type === 'MusicArtist') return { id: itemId, name: label, artworkUrl };
+    return { id: itemId, title: label, artworkUrl };
+  }
+  function list(data, page, pageSize, map) {
+    const raw = Array.isArray(data.Items) ? data.Items : [];
+    const total = Number.isSafeInteger(data.TotalRecordCount) && data.TotalRecordCount >= 0 ? data.TotalRecordCount : undefined;
+    return {
+      items: raw.slice(0, pageSize).map(map), page, pageSize,
+      ...(total === undefined ? {} : { total }),
+      hasMore: total === undefined ? raw.length >= pageSize : page * pageSize < total,
+    };
+  }
+  const pagination = (page, pageSize) => ({ StartIndex: (page - 1) * pageSize, Limit: pageSize });
+  async function search(host, type, query, page, pageSize, filters = {}, profile) {
+    const { origin: root, userId } = profile ?? await session(host);
+    const data = await request(host, root, `/Users/${userId}/Items`, {
+      query: { IncludeItemTypes: type, Recursive: true, SearchTerm: query || undefined, ...pagination(page, pageSize), ...filters },
+    });
+    return list(data, page, pageSize, item => type === 'Audio' ? track(root, item) : summary(root, item, type));
+  }
+  async function collection(host, type, resource, page, pageSize) {
+    const profile = await session(host);
+    const { userId, origin: root } = profile;
+    const item = await request(host, root, `/Users/${userId}/Items/${id(resource)}`);
+    const info = summary(root, item, type);
+    if (type === 'Playlist') {
+      const data = await request(host, root, `/Playlists/${resource}/Items`, { query: { UserId: userId, ...pagination(page, pageSize) } });
+      const tracks = list(data, page, pageSize, item => track(root, item));
+      const memberIds = data.Items?.slice(0, tracks.items.length).map(item => item.PlaylistItemId);
+      const editable = Array.isArray(memberIds) && memberIds.length > 0 && memberIds.every(validId) && new Set(memberIds).size === memberIds.length;
+      return { summary: { ...info, isEditable: editable }, tracks, ...(editable ? { memberIds } : {}) };
+    }
+    const filters = type === 'MusicAlbum' ? { ParentId: resource } : { ArtistIds: resource };
+    return { summary: info, tracks: await search(host, 'Audio', '', page, pageSize, filters, profile) };
+  }
+  function favorites(host, type, page, size) {
+    return search(host, type, '', page, size, { Filters: 'IsFavorite' });
+  }
+  async function playlistCommand(host, path, options) {
+    const { origin: root, userId } = await session(host);
+    return request(host, root, path, { ...options, query: { UserId: userId, ...options.query } });
+  }
+  const playlistList = (page, size, host) => search(host, 'Playlist', '', page, size);
+
+  globalThis.meloxPlugin = {
+    search: (query, page, size, host) => search(host, 'Audio', query, page, size, { SortBy: 'SortName' }),
+    searchAlbums: (query, page, size, host) => search(host, 'MusicAlbum', query, page, size),
+    searchArtists: (query, page, size, host) => search(host, 'MusicArtist', query, page, size),
+    searchPlaylists: (query, page, size, host) => search(host, 'Playlist', query, page, size),
+    playlists: playlistList,
+    userPlaylists: playlistList,
+    writablePlaylists: playlistList,
+    savedAlbums: (page, size, host) => favorites(host, 'MusicAlbum', page, size),
+    followedArtists: (page, size, host) => favorites(host, 'MusicArtist', page, size),
+    playlistDetail: (resource, page, size, host) => collection(host, 'Playlist', resource, page, size),
+    albumDetail: (resource, page, size, host) => collection(host, 'MusicAlbum', resource, page, size),
+    artistDetail: (resource, page, size, host) => collection(host, 'MusicArtist', resource, page, size),
+    async accountSummary(host) {
+      if (!await host.lan?.signedIn()) return null;
+      const profile = await session(host);
+      return { id: profile.userId, displayName: profile.name, subtitle: profile.origin };
+    },
+    async resolvePlayback(item, quality, host) {
+      if (!await host.lan?.signedIn()) return { type: 'loginRequired' };
+      const { origin: root, userId } = await session(host);
+      const bitrate = quality === 'standard' ? 128000 : quality === 'high' ? 320000 : undefined;
+      return { type: 'playable', url: url(root, `/Audio/${id(item.id)}/universal`, { UserId: userId, MaxStreamingBitrate: bitrate }), credential: 'active' };
+    },
+    async isFavorite(item, host) {
+      const { origin: root, userId } = await session(host);
+      const data = await request(host, root, `/Users/${userId}/Items/${id(item.id)}`);
+      return data.UserData?.IsFavorite === true;
+    },
+    async setFavorite(item, favorite, host) {
+      const { origin: root, userId } = await session(host);
+      await request(host, root, `/Users/${userId}/FavoriteItems/${id(item.id)}`, { method: favorite ? 'POST' : 'DELETE', ...(favorite ? { body: {} } : {}) });
+    },
+    async addTrackToPlaylist(item, playlistId, host) {
+      await playlistCommand(host, `/Playlists/${id(playlistId)}/Items`, { method: 'POST', body: {}, query: { Ids: id(item.id) } });
+    },
+    async createPlaylist(title, host) {
+      const { origin: root, userId } = await session(host);
+      const data = await request(host, root, '/Playlists', { method: 'POST', body: { Name: title, UserId: userId, MediaType: 'Audio' } });
+      return summary(root, { Id: data.Id, Name: title }, 'Playlist');
+    },
+    async renamePlaylist(playlistId, title, host) {
+      await playlistCommand(host, `/Playlists/${id(playlistId)}`, { method: 'POST', body: { Name: title } });
+    },
+    async removePlaylistMember(playlistId, memberId, host) {
+      await playlistCommand(host, `/Playlists/${id(playlistId)}/Items`, { method: 'DELETE', query: { EntryIds: id(memberId) } });
+    },
+    async uiPage(_request, host) {
+      const address = await host.lan?.origin();
+      const controls = [{ id: 'server', type: 'status', label: '服务器', value: address ?? '请先在插件详情授权服务器地址' }];
+      if (address) {
+        controls.push({ id: 'user', type: 'text', label: '用户名', value: await host.storage.get('username') ?? '' });
+        controls.push({ id: 'password', type: 'secret', label: '输入密码并登录' });
+        if (await host.lan.signedIn()) controls.push({ id: 'logout', type: 'button', label: '退出登录' });
+      }
+      return { title: 'Jellyfin 账号', template: 'connection', controls };
+    },
+    async uiAction(action, host) {
+      if (action.control === 'logout') {
+        await host.storage.remove('profile');
+        await host.lan.signOut();
+        return { message: '已退出登录' };
+      }
+      if (action.control === 'user' && typeof action.value === 'string') {
+        await host.storage.set('username', action.value.trim());
+        return { message: '用户名已保存' };
+      }
+      if (action.control !== 'password' || typeof action.value !== 'string') fail('INVALID_ARGUMENT');
+      const username = await host.storage.get('username');
+      if (!username) return { message: '请先保存用户名', refresh: false };
+      const root = await origin(host);
+      const data = await request(host, root, '/Users/AuthenticateByName', { method: 'POST', body: { Username: username, Pw: action.value }, authenticated: false });
+      if (!data.AccessToken || !validId(data.User?.Id)) fail('LOGIN_REQUIRED');
+      const previous = await host.storage.get('profile');
+      await host.storage.set('profile', JSON.stringify({ origin: root, userId: data.User.Id, name: name(data.User.Name, username, 120) }));
+      try {
+        await host.lan.signIn(data.AccessToken);
+      } catch (error) {
+        if (previous === null) await host.storage.remove('profile');
+        else await host.storage.set('profile', previous);
+        throw error;
+      }
+      return { message: '登录成功' };
+    },
+  };
+})();

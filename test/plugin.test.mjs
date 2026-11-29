@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const context = vm.createContext({});
+vm.runInContext(readFileSync(new URL('../src/index.js', import.meta.url), 'utf8'), context);
+const plugin = context.meloxPlugin;
+const origin = 'http://192.168.1.42:8096';
+const song = { Id: 'track1', Name: 'Test song', RunTimeTicks: 12000000 };
+
+function fixture(handler, signedIn = true) {
+  const profile = JSON.stringify({ origin, userId: 'user1', name: 'Listener' });
+  const storage = new Map([['username', 'Listener'], ...(signedIn ? [['profile', profile]] : [])]);
+  let token = signedIn ? 'fixture' : null;
+  return {
+    lan: {
+      origin: async () => `${origin}/`,
+      signedIn: async () => token !== null,
+      signIn: async value => { token = value; },
+      signOut: async () => { token = null; },
+    },
+    storage: {
+      get: async key => storage.get(key) ?? null,
+      set: async (key, value) => { storage.set(key, value); },
+      remove: async key => { storage.delete(key); },
+    },
+    http: {
+      async request(request) {
+        const url = new URL(request.url);
+        assert.equal(url.origin, origin);
+        return handler(request, url);
+      },
+    },
+  };
+}
+const json = body => ({ status: 200, body: JSON.stringify(body) });
+
+test('every manifest capability has the required entry points', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const required = {
+    ui: ['uiPage', 'uiAction'], search: ['search'], playback: ['resolvePlayback'],
+    albums: ['searchAlbums', 'albumDetail'], artists: ['searchArtists', 'artistDetail'],
+    playlists: ['playlists', 'searchPlaylists', 'playlistDetail'],
+    userLibrary: ['accountSummary', 'userPlaylists', 'savedAlbums', 'followedArtists'],
+    favorites: ['isFavorite', 'setFavorite'], playlistWrite: ['writablePlaylists', 'addTrackToPlaylist'],
+    playlistCreate: ['createPlaylist'], playlistRename: ['renamePlaylist'], playlistRemoveMember: ['removePlaylistMember'],
+  };
+  for (const capability of manifest.capabilities) {
+    for (const method of required[capability]) assert.equal(typeof plugin[method], 'function', method);
+  }
+});
+
+test('login stores the token through the LAN vault and logs out', async () => {
+  const host = fixture((request, url) => {
+    assert.equal(url.pathname, '/Users/AuthenticateByName');
+    assert.equal(request.method, 'POST');
+    assert.equal(request.credential, undefined);
+    assert.equal(JSON.parse(request.body).Pw, 'fixture-password');
+    return json({ AccessToken: 'issued-token', User: { Id: 'user1', Name: 'Listener' } });
+  }, false);
+  await plugin.uiAction({ control: 'password', value: 'fixture-password' }, host);
+  assert.equal((await plugin.accountSummary(host)).id, 'user1');
+  assert.doesNotMatch(await host.storage.get('profile'), /issued-token|fixture-password/);
+  await plugin.uiAction({ control: 'logout' }, host);
+  assert.equal(await plugin.accountSummary(host), null);
+});
+
+test('search preserves resource IDs, duration, and pagination', async () => {
+  const host = fixture((request, url) => {
+    assert.equal(request.credential, 'active');
+    assert.equal(url.searchParams.get('StartIndex'), '10');
+    assert.equal(url.searchParams.get('SearchTerm'), 'test & music');
+    return json({ Items: [song], TotalRecordCount: 23 });
+  });
+  const page = await plugin.search('test & music', 2, 10, host);
+  assert.equal(page.items[0].id, 'track1');
+  assert.equal(page.items[0].durationMs, 1200);
+  assert.equal(page.hasMore, true);
+  const audio = await plugin.resolvePlayback(page.items[0], 'high', host);
+  assert.equal(audio.credential, 'active');
+  assert.equal(new URL(audio.url).searchParams.get('MaxStreamingBitrate'), '320000');
+});
+
+test('playlist removal uses its member ID even for duplicate tracks', async () => {
+  const host = fixture((request, url) => {
+    if (url.pathname.endsWith('/playlist1')) return json({ Id: 'playlist1', Name: 'Playlist' });
+    if (request.method === 'DELETE') {
+      assert.equal(request.credential, 'active');
+      assert.equal(url.searchParams.get('EntryIds'), 'entry2');
+      return { status: 204, body: '' };
+    }
+    return json({ Items: [{ ...song, PlaylistItemId: 'entry1' }, { ...song, PlaylistItemId: 'entry2' }], TotalRecordCount: 2 });
+  });
+  const detail = await plugin.playlistDetail('playlist1', 1, 10, host);
+  assert.deepEqual(Array.from(detail.memberIds), ['entry1', 'entry2']);
+  await plugin.removePlaylistMember('playlist1', detail.memberIds[1], host);
+});
