@@ -150,6 +150,37 @@
     async removePlaylistMember(playlistId, memberId, host) {
       await playlistCommand(host, `/Playlists/${id(playlistId)}/Items`, { method: 'DELETE', query: { EntryIds: id(memberId) } });
     },
+    async movePlaylistMember(playlistId, memberId, anchorId, before, host) {
+      id(playlistId);
+      id(memberId);
+      id(anchorId);
+      if (memberId === anchorId || typeof before !== 'boolean') fail('INVALID_ARGUMENT');
+      const { origin: root, userId } = await session(host);
+      const path = `/Playlists/${playlistId}/Items`;
+      const size = 30;
+      let from = -1;
+      let anchor = -1;
+      for (let page = 0; page < 7; page++) {
+        const start = page * size;
+        const data = await request(host, root, path, { query: { UserId: userId, StartIndex: start, Limit: size } });
+        const entries = Array.isArray(data.Items) ? data.Items : [];
+        for (const [index, entry] of entries.entries()) {
+          if (entry.PlaylistItemId === memberId) from = start + index;
+          if (entry.PlaylistItemId === anchorId) anchor = start + index;
+        }
+        if (from >= 0 && anchor >= 0) {
+          const destination = anchor + (before ? 0 : 1) - (from < anchor ? 1 : 0);
+          if (destination !== from) {
+            await request(host, root, `${path}/${memberId}/Move/${destination}`, {
+              method: 'POST', body: {}, query: { UserId: userId },
+            });
+          }
+          return;
+        }
+        if (entries.length < size || start + entries.length >= data.TotalRecordCount) fail('NOT_FOUND');
+      }
+      fail('UNSUPPORTED_OPERATION');
+    },
     async uiPage(_request, host) {
       const address = await host.lan?.origin();
       const controls = [{ id: 'server', type: 'status', label: '服务器', value: address ?? '请先在插件详情授权服务器地址' }];

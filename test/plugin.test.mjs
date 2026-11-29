@@ -44,7 +44,7 @@ test('every manifest capability has the required entry points', () => {
     playlists: ['playlists', 'searchPlaylists', 'playlistDetail'],
     userLibrary: ['accountSummary', 'userPlaylists', 'savedAlbums', 'followedArtists'],
     favorites: ['isFavorite', 'setFavorite'], playlistWrite: ['writablePlaylists', 'addTrackToPlaylist'],
-    playlistCreate: ['createPlaylist'], playlistRename: ['renamePlaylist'], playlistRemoveMember: ['removePlaylistMember'],
+    playlistCreate: ['createPlaylist'], playlistRename: ['renamePlaylist'], playlistRemoveMember: ['removePlaylistMember'], playlistReorder: ['movePlaylistMember'],
   };
   for (const capability of manifest.capabilities) {
     for (const method of required[capability]) assert.equal(typeof plugin[method], 'function', method);
@@ -95,4 +95,20 @@ test('playlist removal uses its member ID even for duplicate tracks', async () =
   const detail = await plugin.playlistDetail('playlist1', 1, 10, host);
   assert.deepEqual(Array.from(detail.memberIds), ['entry1', 'entry2']);
   await plugin.removePlaylistMember('playlist1', detail.memberIds[1], host);
+});
+
+
+test('playlist ordering uses the entry index after removal', async () => {
+  const paths = [];
+  const host = fixture((request, url) => {
+    if (request.method === 'POST') {
+      paths.push(url.pathname);
+      return { status: 204, body: '' };
+    }
+    return json({ Items: ['a', 'b', 'c'].map(PlaylistItemId => ({ ...song, PlaylistItemId })), TotalRecordCount: 3 });
+  });
+  await plugin.movePlaylistMember('playlist1', 'a', 'c', false, host);
+  await plugin.movePlaylistMember('playlist1', 'c', 'a', true, host);
+  await plugin.movePlaylistMember('playlist1', 'a', 'b', true, host);
+  assert.deepEqual(paths, ['/Playlists/playlist1/Items/a/Move/2', '/Playlists/playlist1/Items/c/Move/0']);
 });

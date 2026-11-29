@@ -4,6 +4,6 @@ Jellyfin 的 MeloX V1 插件。通过插件详情授权私网 IPv4 地址，在�
 
 使用 `npm test` 运行模拟 API 测试。使用 `npm run build` 生成 `dist/melox-jellyfin-0.1.0.0.melox-plugin`。需要包含 `lanTokenHeader` 支持的 MeloX Android。
 
-目前已实现私网直连。公网部署、反代子路径、历史内置数据关联与歌单排序仍待迁移。旧版音源保留到真实服务器的功能验收完成。
+目前已实现私网直连。公网部署、反代子路径、历史内置数据关联仍待迁移。歌单排序首版支持前 210 个成员。旧版音源保留到真实服务器的功能验收完成。
 
 插件源码使用 GPL-3.0-only。打包脚本沿用 [melox-unm-resolver](https://github.com/MeloX-Third/melox-unm-resolver)，适用 `BUILD-SCRIPT-LICENSE`。
