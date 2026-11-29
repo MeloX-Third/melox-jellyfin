@@ -56,6 +56,7 @@
     const label = name(item.Name, itemId, type === 'MusicArtist' ? 512 : 1024);
     const artworkUrl = image(root, itemId);
     if (type === 'MusicArtist') return { id: itemId, name: label, artworkUrl };
+    if (type === 'Playlist') return { id: itemId, title: label, artworkUrl, isEditable: item.CanEdit !== false };
     return { id: itemId, title: label, artworkUrl };
   }
   function list(data, page, pageSize, map) {
@@ -85,7 +86,7 @@
       const tracks = list(data, page, pageSize, item => track(root, item));
       const memberIds = data.Items?.slice(0, tracks.items.length).map(item => item.PlaylistItemId);
       const editable = Array.isArray(memberIds) && memberIds.length > 0 && memberIds.every(validId) && new Set(memberIds).size === memberIds.length;
-      return { summary: { ...info, isEditable: editable }, tracks, ...(editable ? { memberIds } : {}) };
+      return { summary: info, tracks, ...(editable ? { memberIds } : {}) };
     }
     const filters = type === 'MusicAlbum' ? { ParentId: resource } : { ArtistIds: resource };
     return { summary: info, tracks: await search(host, 'Audio', '', page, pageSize, filters, profile) };
@@ -106,7 +107,10 @@
     searchPlaylists: (query, page, size, host) => search(host, 'Playlist', query, page, size),
     playlists: playlistList,
     userPlaylists: playlistList,
-    writablePlaylists: playlistList,
+    async writablePlaylists(page, size, host) {
+      const result = await playlistList(page, size, host);
+      return { ...result, items: result.items.filter(item => item.isEditable) };
+    },
     savedAlbums: (page, size, host) => favorites(host, 'MusicAlbum', page, size),
     followedArtists: (page, size, host) => favorites(host, 'MusicArtist', page, size),
     playlistDetail: (resource, page, size, host) => collection(host, 'Playlist', resource, page, size),
@@ -158,8 +162,8 @@
     },
     async uiAction(action, host) {
       if (action.control === 'logout') {
-        await host.storage.remove('profile');
         await host.lan.signOut();
+        await host.storage.remove('profile');
         return { message: '已退出登录' };
       }
       if (action.control === 'user' && typeof action.value === 'string') {
