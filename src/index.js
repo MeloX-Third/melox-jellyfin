@@ -48,17 +48,28 @@
   }
   const name = (value, fallback, limit = 1024) => typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : fallback;
   const image = (root, itemId) => `${root}/Items/${itemId}/Images/Primary`;
+  const qualityRanks = { standard: 1, high: 2, lossless: 3, hiResolution: 4, immersive: 4, master: 5 };
+  const count = (value, maximum = Number.MAX_SAFE_INTEGER) =>
+    Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : undefined;
+  function artistRefs(item) {
+    const artists = Array.isArray(item.ArtistItems) ? item.ArtistItems.flatMap(artist => {
+      const artistName = name(artist?.Name, '', 512);
+      return artistName ? [{ name: artistName, ...(validId(artist.Id) ? { id: artist.Id } : {}) }] : [];
+    }).slice(0, 32) : [];
+    return artists.length ? artists : [{ name: name(item.AlbumArtist, '未知歌手', 512) }];
+  }
   function track(root, item) {
     const itemId = id(item.Id);
-    const artists = Array.isArray(item.ArtistItems) ? item.ArtistItems.filter(artist => artist?.Name?.trim()).slice(0, 32).map(artist => ({
-      name: name(artist.Name, '未知歌手', 512), ...(validId(artist.Id) ? { id: artist.Id } : {}),
-    })) : [];
     const duration = Math.floor(item.RunTimeTicks / 10000);
+    const albumName = name(item.Album, '');
+    const bestBitrate = count(item.Bitrate, 2147483647);
+    const bestQuality = bestBitrate >= 900000 ? 'lossless' : bestBitrate >= 256000 ? 'high' : 'standard';
     return {
       id: itemId, title: name(item.Name, itemId), artworkUrl: image(root, itemId), availability: 'playable',
-      artists: artists.length ? artists : [{ name: name(item.AlbumArtist, '未知歌手', 512) }],
-      ...(item.Album?.trim() ? { album: { name: name(item.Album, itemId) } } : {}),
+      artists: artistRefs(item),
+      ...(albumName ? { album: { name: albumName, ...(validId(item.AlbumId) ? { id: item.AlbumId } : {}) } } : {}),
       ...(duration >= 0 && duration <= 86400000 ? { durationMs: duration } : {}),
+      ...(bestBitrate ? { bestBitrate, bestQuality } : {}),
     };
   }
   function summary(root, item, type) {
@@ -66,8 +77,11 @@
     const label = name(item.Name, itemId, type === 'MusicArtist' ? 512 : 1024);
     const artworkUrl = image(root, itemId);
     if (type === 'MusicArtist') return { id: itemId, name: label, artworkUrl };
-    if (type === 'Playlist') return { id: itemId, title: label, artworkUrl, isEditable: item.CanEdit !== false };
-    return { id: itemId, title: label, artworkUrl };
+    const trackCount = count(item.ChildCount, 2147483647);
+    const result = { id: itemId, title: label, artworkUrl, ...(trackCount !== undefined ? { trackCount } : {}) };
+    if (type === 'Playlist') return { ...result, isEditable: item.CanEdit !== false };
+    const releaseDate = name(item.PremiereDate, '', 80);
+    return { ...result, artists: artistRefs(item), ...(releaseDate ? { releaseDate } : {}) };
   }
   function list(data, page, pageSize, map) {
     const raw = Array.isArray(data.Items) ? data.Items : [];
@@ -82,7 +96,8 @@
   async function search(host, type, query, page, pageSize, filters = {}, profile) {
     const { origin: root, userId } = profile ?? await session(host);
     const data = await request(host, root, `/Users/${userId}/Items`, {
-      query: { IncludeItemTypes: type, Recursive: true, SearchTerm: query || undefined, ...pagination(page, pageSize), ...filters },
+      query: { IncludeItemTypes: type, Recursive: true, SearchTerm: query || undefined,
+        Fields: type === 'MusicArtist' ? undefined : 'ChildCount', ...pagination(page, pageSize), ...filters },
     });
     return list(data, page, pageSize, item => type === 'Audio' ? track(root, item) : summary(root, item, type));
   }
@@ -135,7 +150,10 @@
       if (!await host.lan?.signedIn()) return { type: 'loginRequired' };
       const { origin: root, userId } = await session(host);
       const bitrate = quality === 'standard' ? 128000 : quality === 'high' ? 320000 : undefined;
-      return { type: 'playable', url: url(root, `/Audio/${id(item.id)}/universal`, { UserId: userId, MaxStreamingBitrate: bitrate }), credential: 'active' };
+      const actualQuality = qualityRanks[item.bestQuality] && qualityRanks[quality]
+        ? (qualityRanks[item.bestQuality] < qualityRanks[quality] ? item.bestQuality : quality) : undefined;
+      return { type: 'playable', url: url(root, `/Audio/${id(item.id)}/universal`, { UserId: userId, MaxStreamingBitrate: bitrate }),
+        credential: 'active', ...(actualQuality ? { actualQuality } : {}) };
     },
     async isFavorite(item, host) {
       const { origin: root, userId } = await session(host);

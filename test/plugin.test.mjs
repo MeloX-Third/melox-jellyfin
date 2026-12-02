@@ -143,3 +143,27 @@ test('reverse proxy path rejects origins, traversal, escapes and query delimiter
   }
   assert.equal(await host.storage.get('serverPath'), null);
 });
+
+test('catalog preserves album links, counts and advertised track quality', async () => {
+  const host = fixture((_request, url) => {
+    if (url.searchParams.get('IncludeItemTypes') === 'MusicAlbum') {
+      assert.equal(url.searchParams.get('Fields'), 'ChildCount');
+      return json({ Items: [{ Id: 'album1', Name: 'Album', AlbumArtist: 'Artist', ChildCount: 3,
+        PremiereDate: '2024-03-04T00:00:00Z' }], TotalRecordCount: 1 });
+    }
+    return json({ Items: [{ ...song, Bitrate: 320000, Album: 'Album', AlbumId: 'album1',
+      ArtistItems: [{ Id: 'artist1', Name: 'Artist' }] }, { Id: 'track2' }], TotalRecordCount: 2 });
+  });
+  const [item, unknown] = (await plugin.search('test', 1, 10, host)).items;
+  assert.equal(item.album.id, 'album1');
+  assert.equal(item.artists[0].id, 'artist1');
+  assert.equal(item.bestBitrate, 320000);
+  assert.equal(item.bestQuality, 'high');
+  assert.equal(unknown.bestQuality, undefined);
+  assert.equal((await plugin.resolvePlayback(item, 'lossless', host)).actualQuality, 'high');
+  assert.equal((await plugin.resolvePlayback(item, 'standard', host)).actualQuality, 'standard');
+  const album = (await plugin.searchAlbums('album', 1, 10, host)).items[0];
+  assert.equal(album.trackCount, 3);
+  assert.equal(album.artists[0].name, 'Artist');
+  assert.equal(album.releaseDate, '2024-03-04T00:00:00Z');
+});
