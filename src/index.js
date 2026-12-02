@@ -7,10 +7,20 @@
     if (!validId(value)) fail('INVALID_ARGUMENT');
     return value;
   }
+  function serverPath(value) {
+    if (typeof value !== 'string' || value.length > 512) fail('INVALID_ARGUMENT');
+    const trimmed = value.trim();
+    if (trimmed === '' || trimmed === '/') return '';
+    const path = trimmed.replace(/\/$/, '');
+    if (!/^\/(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?:\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$/.test(path)) {
+      fail('INVALID_ARGUMENT');
+    }
+    return path;
+  }
   async function origin(host) {
     const address = await host.lan?.origin();
     if (!address) fail('PERMISSION_DENIED');
-    return address.replace(/\/$/, '');
+    return address.replace(/\/$/, '') + serverPath(await host.storage.get('serverPath') ?? '');
   }
   async function session(host) {
     const root = await origin(host);
@@ -185,6 +195,9 @@
       const address = await host.lan?.origin();
       const controls = [{ id: 'server', type: 'status', label: '服务器', value: address ?? '请先在插件详情授权服务器地址' }];
       if (address) {
+        if (!await host.lan.signedIn()) {
+          controls.push({ id: 'server-path', type: 'text', label: '反代路径（例如 /jellyfin）', value: await host.storage.get('serverPath') ?? '' });
+        }
         controls.push({ id: 'user', type: 'text', label: '用户名', value: await host.storage.get('username') ?? '' });
         controls.push({ id: 'password', type: 'secret', label: '输入密码并登录' });
         if (await host.lan.signedIn()) controls.push({ id: 'logout', type: 'button', label: '退出登录' });
@@ -196,6 +209,12 @@
         await host.lan.signOut();
         await host.storage.remove('profile');
         return { message: '已退出登录' };
+      }
+      if (action.control === 'server-path') {
+        if (!await host.lan?.origin()) fail('PERMISSION_DENIED');
+        if (await host.lan.signedIn()) return { message: '请先退出登录再修改反代路径' };
+        await host.storage.set('serverPath', serverPath(action.value));
+        return { message: '反代路径已保存' };
       }
       if (action.control === 'user' && typeof action.value === 'string') {
         await host.storage.set('username', action.value.trim());

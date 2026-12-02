@@ -112,3 +112,34 @@ test('playlist ordering uses the entry index after removal', async () => {
   await plugin.movePlaylistMember('playlist1', 'a', 'b', true, host);
   assert.deepEqual(paths, ['/Playlists/playlist1/Items/a/Move/2', '/Playlists/playlist1/Items/c/Move/0']);
 });
+
+test('reverse proxy path applies to sign-in, catalog, images and playback on the authorized origin', async () => {
+  const paths = [];
+  const host = fixture((request, url) => {
+    paths.push(url.pathname);
+    if (url.pathname.endsWith('/AuthenticateByName')) {
+      assert.equal(request.credential, undefined);
+      return json({ AccessToken: 'issued-token', User: { Id: 'user1', Name: 'Listener' } });
+    }
+    assert.equal(request.credential, 'active');
+    return json({ Items: [song], TotalRecordCount: 1 });
+  }, false);
+  await plugin.uiAction({ control: 'server-path', value: '/media/jellyfin/' }, host);
+  await plugin.uiAction({ control: 'password', value: 'fixture-password' }, host);
+  await plugin.uiAction({ control: 'server-path', value: '/different' }, host);
+  const item = (await plugin.search('test', 1, 10, host)).items[0];
+  assert.deepEqual(paths, ['/media/jellyfin/Users/AuthenticateByName', '/media/jellyfin/Users/user1/Items']);
+  assert.equal(item.artworkUrl, `${origin}/media/jellyfin/Items/track1/Images/Primary`);
+  assert.equal(new URL((await plugin.resolvePlayback(item, 'high', host)).url).pathname, '/media/jellyfin/Audio/track1/universal');
+  await plugin.uiAction({ control: 'logout' }, host);
+  await plugin.uiAction({ control: 'server-path', value: '' }, host);
+  assert.equal(await host.storage.get('serverPath'), '');
+});
+
+test('reverse proxy path rejects origins, traversal, escapes and query delimiters', async () => {
+  const host = fixture(() => assert.fail('unexpected network request'), false);
+  for (const value of ['https://example.com/jf', '//example.com', '/foo/..', '/%2e%2e', '/foo?x=1', '/foo#bar', '/foo\\bar']) {
+    await assert.rejects(plugin.uiAction({ control: 'server-path', value }, host), { code: 'INVALID_ARGUMENT' });
+  }
+  assert.equal(await host.storage.get('serverPath'), null);
+});
