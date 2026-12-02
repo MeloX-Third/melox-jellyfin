@@ -167,3 +167,18 @@ test('catalog preserves album links, counts and advertised track quality', async
   assert.equal(album.artists[0].name, 'Artist');
   assert.equal(album.releaseDate, '2024-03-04T00:00:00Z');
 });
+
+
+test('favorite state is account-scoped and missing state is rejected', async () => {
+  let userData = { IsFavorite: true };
+  const host = fixture((request, url) => {
+    assert.equal(request.credential, 'active');
+    assert.equal(url.pathname, '/Users/user1/Items/track1');
+    return json({ UserData: userData });
+  });
+  assert.equal(await plugin.isFavorite({ id: 'track1' }, host), true);
+  userData = { IsFavorite: false };
+  assert.equal(await plugin.isFavorite({ id: 'track1' }, host), false);
+  userData = {};
+  await assert.rejects(plugin.isFavorite({ id: 'track1' }, host), { code: 'INVALID_ARGUMENT' });
+});

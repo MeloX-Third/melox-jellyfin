@@ -158,7 +158,9 @@
     async isFavorite(item, host) {
       const { origin: root, userId } = await session(host);
       const data = await request(host, root, `/Users/${userId}/Items/${id(item.id)}`);
-      return data.UserData?.IsFavorite === true;
+      const favorite = data.UserData?.IsFavorite;
+      if (typeof favorite !== 'boolean') fail('INVALID_ARGUMENT');
+      return favorite;
     },
     async setFavorite(item, favorite, host) {
       const { origin: root, userId } = await session(host);
