@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 (() => {
-  const authHeader = 'MediaBrowser Client="MeloX", Device="Android", DeviceId="melox-jellyfin-plugin", Version="0.1.2"';
+  const authHeader = 'MediaBrowser Client="MeloX", Device="Android", DeviceId="melox-jellyfin-plugin", Version="0.1.3"';
   const fail = code => { throw { code }; };
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
   function id(value) {
