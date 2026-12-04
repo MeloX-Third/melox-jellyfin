@@ -40,11 +40,13 @@ test('every manifest capability has the required entry points', () => {
   const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
   const required = {
     ui: ['uiPage', 'uiAction'], search: ['search'], playback: ['resolvePlayback'],
+    lyrics: ['lyrics'], download: ['resolveDownload'],
     albums: ['searchAlbums', 'albumDetail'], artists: ['searchArtists', 'artistDetail'],
     playlists: ['playlists', 'searchPlaylists', 'playlistDetail'],
     userLibrary: ['accountSummary', 'userPlaylists', 'savedAlbums', 'followedArtists'],
     favorites: ['isFavorite', 'setFavorite'], playlistWrite: ['writablePlaylists', 'addTrackToPlaylist'],
-    playlistCreate: ['createPlaylist'], playlistRename: ['renamePlaylist'], playlistRemoveMember: ['removePlaylistMember'], playlistReorder: ['movePlaylistMember'],
+    playlistCreate: ['createPlaylist'], playlistRename: ['renamePlaylist'], playlistDelete: ['deletePlaylist'],
+    playlistRemoveMember: ['removePlaylistMember'], playlistReorder: ['movePlaylistMember'],
   };
   for (const capability of manifest.capabilities) {
     for (const method of required[capability]) assert.equal(typeof plugin[method], 'function', method);
@@ -181,4 +183,30 @@ test('favorite state is account-scoped and missing state is rejected', async () 
   assert.equal(await plugin.isFavorite({ id: 'track1' }, host), false);
   userData = {};
   await assert.rejects(plugin.isFavorite({ id: 'track1' }, host), { code: 'INVALID_ARGUMENT' });
+});
+
+test('supports playlist deletion, downloads and native Jellyfin lyrics', async () => {
+  const deletes = [];
+  const host = fixture((request, url) => {
+    if (request.method === 'DELETE' && url.pathname === '/Items/pl1') {
+      assert.equal(request.credential, 'active');
+      deletes.push(url.pathname);
+      return { status: 204, body: '' };
+    }
+    if (url.pathname === '/Audio/track1/Lyrics') {
+      return json({ Lyrics: [{ Start: 15000000, Text: 'First line' }, { Start: 30000000, Text: 'Second line' }] });
+    }
+    return { status: 404, body: '' };
+  });
+  await plugin.deletePlaylist('pl1', host);
+  assert.deepEqual(deletes, ['/Items/pl1']);
+  const dl = await plugin.resolveDownload({ id: 'track1', bestQuality: 'lossless' }, 'lossless', host);
+  assert.equal(dl.credential, 'active');
+  assert.equal(dl.actualQuality, 'lossless');
+  const lrc = await plugin.lyrics({ id: 'track1' }, host);
+  assert.deepEqual(JSON.parse(JSON.stringify(lrc.lines)), [
+    { timeMs: 1500, text: 'First line' },
+    { timeMs: 3000, text: 'Second line' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await plugin.lyrics({ id: 'missing' }, host))), { lines: [] });
 });

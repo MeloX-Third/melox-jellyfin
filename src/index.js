@@ -155,6 +155,40 @@
       return { type: 'playable', url: url(root, `/Audio/${id(item.id)}/universal`, { UserId: userId, MaxStreamingBitrate: bitrate }),
         credential: 'active', ...(actualQuality ? { actualQuality } : {}) };
     },
+    resolveDownload(item, quality, host) {
+      return this.resolvePlayback(item, quality, host);
+    },
+    async lyrics(item, host) {
+      if (!await host.lan?.signedIn()) return { lines: [] };
+      const { origin: root } = await session(host);
+      try {
+        const data = await request(host, root, `/Audio/${id(item.id)}/Lyrics`);
+        const entries = Array.isArray(data?.Lyrics) ? data.Lyrics : [];
+        if (!entries.length) return { lines: [] };
+        const hasTiming = entries.some(row => Number.isFinite(row?.Start) && row.Start >= 0);
+        if (!hasTiming) {
+          return {
+            isUnsynchronized: true,
+            lines: entries
+              .map(row => name(row?.Text, '', 4096))
+              .filter(Boolean)
+              .slice(0, 2000)
+              .map(text => ({ timeMs: 0, text })),
+          };
+        }
+        const lines = [];
+        for (const row of entries) {
+          const text = typeof row?.Text === 'string' ? row.Text.trim().slice(0, 4096) : '';
+          if (!text) continue;
+          const timeMs = Math.max(0, Math.round((Number(row?.Start) || 0) / 10000));
+          if (timeMs <= 86400000) lines.push({ timeMs, text });
+        }
+        return { lines: lines.sort((a, b) => a.timeMs - b.timeMs).slice(0, 2000) };
+      } catch (error) {
+        if (error?.code === 'NOT_FOUND') return { lines: [] };
+        throw error;
+      }
+    },
     async isFavorite(item, host) {
       const { origin: root, userId } = await session(host);
       const data = await request(host, root, `/Users/${userId}/Items/${id(item.id)}`);
@@ -176,6 +210,9 @@
     },
     async renamePlaylist(playlistId, title, host) {
       await playlistCommand(host, `/Playlists/${id(playlistId)}`, { method: 'POST', body: { Name: title } });
+    },
+    async deletePlaylist(playlistId, host) {
+      await playlistCommand(host, `/Items/${id(playlistId)}`, { method: 'DELETE' });
     },
     async removePlaylistMember(playlistId, memberId, host) {
       await playlistCommand(host, `/Playlists/${id(playlistId)}/Items`, { method: 'DELETE', query: { EntryIds: id(memberId) } });
