@@ -107,7 +107,9 @@ test('playlist ordering uses the entry index after removal', async () => {
       paths.push(url.pathname);
       return { status: 204, body: '' };
     }
-    return json({ Items: ['a', 'b', 'c'].map(PlaylistItemId => ({ ...song, PlaylistItemId })), TotalRecordCount: 3 });
+    const start = Number(url.searchParams.get('StartIndex'));
+    const limit = Number(url.searchParams.get('Limit'));
+    return json({ Items: ['a', 'b', 'c'].slice(start, start + limit).map(PlaylistItemId => ({ ...song, PlaylistItemId })), TotalRecordCount: 3 });
   });
   await plugin.movePlaylistMember('playlist1', 'a', 'c', false, host);
   await plugin.movePlaylistMember('playlist1', 'c', 'a', true, host);
@@ -188,7 +190,7 @@ test('favorite state is account-scoped and missing state is rejected', async () 
 test('supports playlist deletion, downloads and native Jellyfin lyrics', async () => {
   const deletes = [];
   const host = fixture((request, url) => {
-    if (url.pathname === '/Users/user1/Items/pl1') return json({ Id: 'pl1', Type: 'Playlist' });
+    if (url.pathname === '/Users/user1/Items/pl1') return json({ Id: 'pl1', Type: 'Playlist', CanDelete: true });
     if (request.method === 'DELETE' && url.pathname === '/Items/pl1') {
       assert.equal(request.credential, 'active');
       deletes.push(url.pathname);
@@ -215,7 +217,7 @@ test('supports playlist deletion, downloads and native Jellyfin lyrics', async (
 
 test('playlist deletion rejects other library items and uneditable playlists', async () => {
   for (const item of [{Id: 'pl1', Type: 'Audio'}, {Id: 'other', Type: 'Playlist'},
-    {Id: 'pl1', Type: 'Playlist', CanDelete: false}, {Id: 'pl1', Type: 'Playlist', CanEdit: false}]) {
+    {Id: 'pl1', Type: 'Playlist'}, {Id: 'pl1', Type: 'Playlist', CanDelete: false}, {Id: 'pl1', Type: 'Playlist', CanDelete: true, CanEdit: false}]) {
     const calls = [];
     const host = fixture((request, url) => {
       calls.push(`${request.method} ${url.pathname}`);
@@ -224,4 +226,28 @@ test('playlist deletion rejects other library items and uneditable playlists', a
     await assert.rejects(plugin.deletePlaylist('pl1', host), {code: 'PERMISSION_DENIED'});
     assert.deepEqual(calls, ['GET /Users/user1/Items/pl1']);
   }
+});
+
+test('long Jellyfin playlists keep server offsets and dispatch one member move', async () => {
+  const ids = Array.from({ length: 410 }, (_, i) => ({ PlaylistItemId: `entry${i}` }));
+  const writes = [];
+  const host = fixture((request, url) => {
+    if (request.method === 'POST') { writes.push(url.pathname); return { status: 204, body: '' }; }
+    const start = Number(url.searchParams.get('StartIndex'));
+    const limit = Number(url.searchParams.get('Limit'));
+    return json({ Items: ids.slice(start, start + limit), TotalRecordCount: ids.length });
+  });
+  await plugin.movePlaylistMember('playlist1', 'entry2', 'entry309', false, host);
+  assert.deepEqual(writes, ['/Playlists/playlist1/Items/entry2/Move/309']);
+});
+
+test('same-length reorder detected after lookup sends no mutation', async () => {
+  let writes = 0;
+  const host = fixture((request, url) => {
+    if (request.method === 'POST') { writes++; return { status: 204, body: '' }; }
+    if (url.searchParams.get('Limit') === '1') return json({ Items: [{ PlaylistItemId: 'another' }], TotalRecordCount: 3 });
+    return json({ Items: ['a','b','c'].map(PlaylistItemId => ({ PlaylistItemId })), TotalRecordCount: 3 });
+  });
+  await assert.rejects(plugin.movePlaylistMember('playlist1','a','c',false,host), {code:'CONFLICT'});
+  assert.equal(writes, 0);
 });

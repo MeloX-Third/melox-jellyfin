@@ -215,7 +215,7 @@
       const target = id(playlistId);
       const { origin: root, userId } = await session(host);
       const item = await request(host, root, `/Users/${userId}/Items/${target}`);
-      if (item.Id !== target || item.Type !== 'Playlist' || item.CanDelete === false || item.CanEdit === false) {
+      if (item.Id !== target || item.Type !== 'Playlist' || item.CanDelete !== true || item.CanEdit === false) {
         fail('PERMISSION_DENIED');
       }
       await request(host, root, `/Items/${target}`, { method: 'DELETE', query: { UserId: userId } });
@@ -230,27 +230,42 @@
       if (memberId === anchorId || typeof before !== 'boolean') fail('INVALID_ARGUMENT');
       const { origin: root, userId } = await session(host);
       const path = `/Playlists/${playlistId}/Items`;
-      const size = 30;
+      const size = 100;
+      const query = { UserId: userId, EnableImages: false, EnableUserData: false, EnableTotalRecordCount: true };
+      const read = (start, limit) => request(host, root, path, { query: { ...query, StartIndex: start, Limit: limit } });
       let from = -1;
       let anchor = -1;
-      for (let page = 0; page < 7; page++) {
+      let total;
+      const seen = new Set();
+      // Leave IPC capacity for the account calls, verification reads and the one final write.
+      for (let page = 0; page < 23; page++) {
         const start = page * size;
-        const data = await request(host, root, path, { query: { UserId: userId, StartIndex: start, Limit: size } });
-        const entries = Array.isArray(data.Items) ? data.Items : [];
+        const data = await read(start, size);
+        const entries = data.Items;
+        const nextTotal = count(data.TotalRecordCount);
+        if (!Array.isArray(entries) || entries.length > size || (nextTotal !== undefined && total !== undefined && total !== nextTotal)) fail('CONFLICT');
+        total = nextTotal ?? total;
         for (const [index, entry] of entries.entries()) {
-          if (entry.PlaylistItemId === memberId) from = start + index;
-          if (entry.PlaylistItemId === anchorId) anchor = start + index;
+          const member = entry?.PlaylistItemId;
+          if (!validId(member) || seen.has(member)) fail('CONFLICT');
+          seen.add(member);
+          if (member === memberId) from = start + index;
+          if (member === anchorId) anchor = start + index;
         }
         if (from >= 0 && anchor >= 0) {
           const destination = anchor + (before ? 0 : 1) - (from < anchor ? 1 : 0);
-          if (destination !== from) {
-            await request(host, root, `${path}/${memberId}/Move/${destination}`, {
-              method: 'POST', body: {}, query: { UserId: userId },
-            });
+          if (destination === from) return;
+          for (const [position, expected] of [[from, memberId], [anchor, anchorId]]) {
+            const observed = await read(position, 1);
+            if (observed.Items?.length !== 1 || observed.Items[0]?.PlaylistItemId !== expected ||
+                (total !== undefined && count(observed.TotalRecordCount) !== total)) fail('CONFLICT');
           }
+          await request(host, root, `${path}/${memberId}/Move/${destination}`, {
+            method: 'POST', body: {}, query: { UserId: userId },
+          });
           return;
         }
-        if (entries.length < size || start + entries.length >= data.TotalRecordCount) fail('NOT_FOUND');
+        if (entries.length < size || (total !== undefined && start + entries.length >= total)) fail('NOT_FOUND');
       }
       fail('UNSUPPORTED_OPERATION');
     },
