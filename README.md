@@ -2,7 +2,7 @@
 
 Jellyfin 的 MeloX V1 插件。通过插件详情授权私网 IPv4 地址，在账号页保存用户名并登录。支持曲目、专辑、歌手和歌单搜索、收藏管理、歌单创建/改名/删除/成员移除与排序、原生歌词读取、音频播放与下载。`X-Emby-Token` 由宿主为用户授权的服务器注入。
 
-使用 `npm test` 运行模拟 API 测试。使用 `npm run build` 生成 `dist/melox-jellyfin-0.1.4.0.melox-plugin`。需要包含 `lanTokenHeader` 支持的 MeloX Android。
+使用 `npm test` 运行模拟 API 测试。使用 `npm run build` 生成 `dist/melox-jellyfin-0.2.0.0.melox-plugin`。需要包含 `lanTokenHeader` 支持的 MeloX Android。
 
 目前已实现私网直连与反代子路径（登录前设置，例如 `/jellyfin`）。
 

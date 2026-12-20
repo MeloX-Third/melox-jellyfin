@@ -188,6 +188,7 @@ test('favorite state is account-scoped and missing state is rejected', async () 
 test('supports playlist deletion, downloads and native Jellyfin lyrics', async () => {
   const deletes = [];
   const host = fixture((request, url) => {
+    if (url.pathname === '/Users/user1/Items/pl1') return json({ Id: 'pl1', Type: 'Playlist' });
     if (request.method === 'DELETE' && url.pathname === '/Items/pl1') {
       assert.equal(request.credential, 'active');
       deletes.push(url.pathname);
@@ -209,4 +210,18 @@ test('supports playlist deletion, downloads and native Jellyfin lyrics', async (
     { timeMs: 3000, text: 'Second line' },
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify(await plugin.lyrics({ id: 'missing' }, host))), { lines: [] });
+});
+
+
+test('playlist deletion rejects other library items and uneditable playlists', async () => {
+  for (const item of [{Id: 'pl1', Type: 'Audio'}, {Id: 'other', Type: 'Playlist'},
+    {Id: 'pl1', Type: 'Playlist', CanDelete: false}, {Id: 'pl1', Type: 'Playlist', CanEdit: false}]) {
+    const calls = [];
+    const host = fixture((request, url) => {
+      calls.push(`${request.method} ${url.pathname}`);
+      return json(item);
+    });
+    await assert.rejects(plugin.deletePlaylist('pl1', host), {code: 'PERMISSION_DENIED'});
+    assert.deepEqual(calls, ['GET /Users/user1/Items/pl1']);
+  }
 });

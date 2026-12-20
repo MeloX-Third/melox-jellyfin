@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 (() => {
-  const authHeader = 'MediaBrowser Client="MeloX", Device="Android", DeviceId="melox-jellyfin-plugin", Version="0.1.3"';
+  const authHeader = 'MediaBrowser Client="MeloX", Device="Android", DeviceId="melox-jellyfin-plugin", Version="0.2.0"';
   const fail = code => { throw { code }; };
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
   function id(value) {
@@ -212,7 +212,13 @@
       await playlistCommand(host, `/Playlists/${id(playlistId)}`, { method: 'POST', body: { Name: title } });
     },
     async deletePlaylist(playlistId, host) {
-      await playlistCommand(host, `/Items/${id(playlistId)}`, { method: 'DELETE' });
+      const target = id(playlistId);
+      const { origin: root, userId } = await session(host);
+      const item = await request(host, root, `/Users/${userId}/Items/${target}`);
+      if (item.Id !== target || item.Type !== 'Playlist' || item.CanDelete === false || item.CanEdit === false) {
+        fail('PERMISSION_DENIED');
+      }
+      await request(host, root, `/Items/${target}`, { method: 'DELETE', query: { UserId: userId } });
     },
     async removePlaylistMember(playlistId, memberId, host) {
       await playlistCommand(host, `/Playlists/${id(playlistId)}/Items`, { method: 'DELETE', query: { EntryIds: id(memberId) } });
