@@ -44,7 +44,7 @@ test('every manifest capability has the required entry points', () => {
     albums: ['searchAlbums', 'albumDetail'], artists: ['searchArtists', 'artistDetail'],
     playlists: ['playlists', 'searchPlaylists', 'playlistDetail'],
     userLibrary: ['accountSummary', 'userPlaylists', 'savedAlbums', 'followedArtists'],
-    favorites: ['isFavorite', 'setFavorite'], playlistWrite: ['writablePlaylists', 'addTrackToPlaylist'],
+    favorites: ['isFavorite', 'setFavorite'], favoriteTracksRead: ['favoriteTracksPage'], playlistWrite: ['writablePlaylists', 'addTrackToPlaylist'],
     playlistCreate: ['createPlaylist'], playlistRename: ['renamePlaylist'], playlistDelete: ['deletePlaylist'],
     playlistRemoveMember: ['removePlaylistMember'], playlistReorder: ['movePlaylistMember'],
   };
@@ -250,4 +250,71 @@ test('same-length reorder detected after lookup sends no mutation', async () => 
   });
   await assert.rejects(plugin.movePlaylistMember('playlist1','a','c',false,host), {code:'CONFLICT'});
   assert.equal(writes, 0);
+});
+
+
+
+test('candidate only reads current audio favorites with stable offsets and no returned URLs', async () => {
+  const calls = [];
+  const host = fixture((request, url) => {
+    assert.equal(request.method, 'GET');
+    assert.equal(request.credential, 'active');
+    assert.equal(url.pathname, '/proxy/Users/user1/Items');
+    const query = Object.fromEntries(url.searchParams);
+    const offset = Number(query.StartIndex);
+    calls.push(offset);
+    assert.deepEqual(query, { IncludeItemTypes: 'Audio', Recursive: 'true', IsFavorite: 'true', EnableUserData: 'true',
+      EnableTotalRecordCount: 'true', SortBy: 'SortName', StartIndex: String(offset), Limit: '100' });
+    return json({ Items: Array.from({length: Math.min(100, 102 - offset)}, (_, i) => ({
+      Id: `item-${offset + i}`, Name: 'Fixture', Type: 'Audio', UserData: {IsFavorite: true},
+      cover: 'https://fixture.invalid/image', Token: 'test-token'
+    })), TotalRecordCount: 102 });
+  });
+  await host.storage.set('serverPath', '/proxy');
+  await host.storage.set('profile', JSON.stringify({origin: origin + '/proxy', userId: 'user1'}));
+  const first = await plugin.favoriteTracksPage(1, 100, host);
+  const second = await plugin.favoriteTracksPage(2, 100, host);
+  assert.deepEqual(calls, [0, 100]);
+  assert.equal(first.items.length, 100);
+  assert.equal(second.items.map(row => row.id).join(','), 'item-100,item-101');
+  assert.equal(first.hasMore, true);
+  assert.equal(second.hasMore, false);
+  assert.equal(second.pageSize, 100);
+  assert.equal(second.total, 102);
+  assert.doesNotMatch(JSON.stringify([first, second]), /test-token|https?:|UserData|artworkUrl/);
+});
+
+test('favorite page fails closed on bad rows, duplicate IDs, or incomplete declared windows', async () => {
+  const favorite = {...song, UserData: {IsFavorite: true}};
+  for (const invalid of [
+    { Items: [song], TotalRecordCount: 1 },
+    { Items: [{...favorite, Type: 'MusicAlbum'}], TotalRecordCount: 1 },
+    { Items: [favorite, favorite], TotalRecordCount: 2 },
+    { Items: [favorite], TotalRecordCount: 2 },
+    { TotalRecordCount: 0 },
+    { Items: [], TotalRecordCount: null },
+  ]) {
+    await assert.rejects(plugin.favoriteTracksPage(1, 100, fixture(() => json(invalid))), {code:'INVALID_ARGUMENT'});
+  }
+  let calls = 0;
+  const host = fixture(() => { calls++; return json({Items:[],TotalRecordCount:0}); });
+  for (const [page, size] of [[0,1], [101,1], [1,101], [1.2,10], [1,'10']]) {
+    await assert.rejects(plugin.favoriteTracksPage(page, size, host), {code:'INVALID_ARGUMENT'});
+  }
+  assert.equal(calls, 0);
+  const empty = await plugin.favoriteTracksPage(1, 100, host);
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.total, 0);
+  assert.equal(empty.hasMore, false);
+});
+
+test('changed account or canceled transport cannot publish a favorite page', async () => {
+  const host = fixture(async () => {
+    await host.storage.set('profile', JSON.stringify({origin,userId:'other'}));
+    return json({Items:[],TotalRecordCount:0});
+  });
+  await assert.rejects(plugin.favoriteTracksPage(1, 100, host), {code:'CANCELLED'});
+  const cancelled = {code:'CANCELLED'};
+  await assert.rejects(plugin.favoriteTracksPage(1, 100, fixture(() => { throw cancelled; })), error => error === cancelled);
+  await assert.rejects(plugin.favoriteTracksPage(1, 100, fixture(() => ({status:429,body:''}))), {code:'RATE_LIMITED'});
 });

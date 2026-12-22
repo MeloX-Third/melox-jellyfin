@@ -189,6 +189,39 @@
         throw error;
       }
     },
+    async favoriteTracksPage(page, size, host) {
+      if (!Number.isInteger(page) || page < 1 || page > 100 ||
+          !Number.isInteger(size) || size < 1 || size > 100) fail('INVALID_ARGUMENT');
+      const { origin: root, userId } = await session(host);
+      const data = await request(host, root, `/Users/${userId}/Items`, {
+        query: { IncludeItemTypes: 'Audio', Recursive: true, IsFavorite: true, EnableUserData: true,
+          EnableTotalRecordCount: true, SortBy: 'SortName', ...pagination(page, size) },
+      });
+      const current = await session(host);
+      if (current.origin !== root || current.userId !== userId) fail('CANCELLED');
+      const rows = data.Items;
+      if (!Array.isArray(rows) || rows.length > size) fail('INVALID_ARGUMENT');
+      const total = data.TotalRecordCount;
+      if (total !== undefined && (!Number.isSafeInteger(total) || total < 0)) fail('INVALID_ARGUMENT');
+      const offset = (page - 1) * size;
+      if (total !== undefined && rows.length !== Math.min(size, Math.max(0, total - offset))) fail('INVALID_ARGUMENT');
+      const seen = new Set();
+      const items = rows.map(row => {
+        if (row?.UserData?.IsFavorite !== true || (row.Type !== undefined && row.Type !== 'Audio') ||
+            !validId(row.Id) || seen.has(row.Id)) fail('INVALID_ARGUMENT');
+        seen.add(row.Id);
+        const result = track(root, row);
+        // This candidate's snapshot is intended for local persistence, not for loading private images.
+        delete result.artworkUrl;
+        return result;
+      });
+      return {
+        items, page, pageSize: size,
+        ...(total === undefined ? {} : { total }),
+        hasMore: total === undefined ? items.length === size : offset + items.length < total,
+      };
+    },
+
     async isFavorite(item, host) {
       const { origin: root, userId } = await session(host);
       const data = await request(host, root, `/Users/${userId}/Items/${id(item.id)}`);

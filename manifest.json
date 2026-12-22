@@ -15,6 +15,7 @@
     "playlists",
     "userLibrary",
     "favorites",
+    "favoriteTracksRead",
     "playlistWrite",
     "playlistCreate",
     "playlistRename",
